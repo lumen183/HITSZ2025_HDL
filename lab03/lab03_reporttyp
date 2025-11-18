@@ -1,0 +1,159 @@
+#import "../lib.typ": *
+
+
+#let xuehao = "2024111111"
+#let name = "ANONIMOUS"
+#let experiment = "实验3：计数器"
+#let class = "计算机与电子通信"
+#show: set_my_page(xuehao: xuehao,experiment: experiment)
+#import "@preview/numbly:0.1.0": numbly
+
+#info(
+  name: name,
+  id: xuehao,
+  class: class,
+  experiment: experiment
+)
+
+= 基于计数器的流水灯仿真分析
+==  仿真波形截图
+波形如下图，分别为@fig:wave1 , @fig:wave2 , @fig:wave3 , @fig:wave4 。
+#figure(
+            image("assets/2025-10-27-10-50-26.png"),
+            caption: "复位及技术周期测试",
+        )<fig:wave1>
+
+#figure(
+            image("assets/2025-10-27-10-51-19.png"),
+            caption: "按键S2启停控制信号测试" ,
+        )<fig:wave2>
+
+
+#figure(
+            image("assets/2025-10-27-10-57-44.png"),
+            caption: "频率改变测试",
+        )<fig:wave3>
+
+#figure(
+            image("assets/2025-10-27-10-17-10.png"),
+            caption: "方向改变测试",
+        )<fig:wave4>
+
+
+==  波形分析
+
+#set list(
+    indent: 2em,
+)
+
+从@fig:wave1 中可知：
+
+- rst信号高电平时，流水灯复位，led输出00000001，符合预期。
+- 250ns-260ns，button信号为1， 在时钟上升沿（255ns）被检测到，由于三级寄存器级联的存在，有三个周期的延时
+- 因此在385ns时，流水灯开始向右移位
+- 计算可知，一个周期为800ns，符合预期。
+
+从@fig:wave2 中可知：
+
+- 图中灯停留在40的时间为270ns，分析如下：
+    流水灯要改变的时间为100ns，而第一个button(1310-1320)按下后，时钟归零\
+    第二个时钟被检测到时为1425ns,开始计时的时间为1455ns，第三个button与第二个button相差110ns，此时已经过完一个周期。\
+    40处的总时长：(1425-1285+30+100=270ns)，符合预期。
+- 20处停留135ns，这是因为第三个button在1530-1540时被按下，在1535ns被检测，此后都不计时。在1690ns时，*`rst`*被按下，复位到`01`
+
+
+
+从@fig:wave3 中可知：
+
+- `freq_set`信号变化后，时钟变化周期变为原来的10倍（3825-2825=1000），符合预期
+
+从@fig:wave4 中可知：
+
+- `dir_set`信号变化后，`led`变为由小变大，即开始左移，符合预期。
+
+
+
+= 关键代码
+==  3个寄存器级联实现边沿检测的代码
+
+
+```verilog
+reg sig_r0, sig_r1, sig_r2, sig_result;
+// 级联寄存器部分
+always @(posedge clk or posedge rst) begin 
+    if (rst) sig_r0 <= 1'b0;
+    else sig_r0 <= button;
+end
+
+always @(posedge clk or posedge rst) begin 
+    if (rst) sig_r1 <= 1'b0;
+    else sig_r1 <= sig_r0;
+end
+
+always @(posedge clk or posedge rst) begin 
+    if (rst) sig_r2 <= 1'b0;
+    else sig_r2 <= sig_r1;
+end
+
+assign pos_edge =  ~sig_r2 & sig_r1;
+```
+
+*说明*:
+
+1. 将三个always块分开写，使得`sig_r1`,`sig_r2`能够读到此前`sig_r0`的值
+2. `pos_edge`表示按键的上升沿检测信号，当`sig_r1`为1且`sig_r2`为0时，说明刚刚检测到上升沿
+
+
+
+== 按键S2启停的实现的代码
+
+```verilog
+always @(posedge clk or posedge rst) begin
+    if (rst) sig_result <= 1'b0;
+    else if (pos_edge) begin
+        sig_result <= ~sig_result;
+    end
+end
+
+always @(posedge clk or posedge rst) begin
+    if (rst) div_cnt <= 24'b0;
+    else if (sig_result == 1'b1) begin
+        if (div_cnt == div_max) div_cnt <= 24'b0;
+        else div_cnt <= div_cnt + 1'b1;
+    end else begin
+        div_cnt <= 24'b0;
+    end
+end
+
+always @(posedge clk or posedge rst) begin
+    if (rst) cnt_inc <= 1'b0;
+    else if (div_cnt == div_max && sig_result == 1'b1) cnt_inc <= 1'b1;
+    else cnt_inc <= 1'b0;
+end
+
+```
+*说明*：
+
+1. 第一个always块实现按键S2启停功能，每次检测到按键上升沿时，`sig_result`取反
+2. 第二个always块实现计数器`div_cnt`的计数功能，当`sig_result`为1时开始计数，否则立刻清零
+3.第三个always块实现当计数器达到最大值时，产生`cnt_inc`信号，驱动流水灯移动
+
+
+= 流水灯RTL Analysis截图
+    流水线RTL截图如下，红框内即为三级寄存器级联位置
+#image("assets/2025-10-27-11-05-27.png")
+= 计数器最大值的计算
+    时钟频率100MHz，给出流水灯某一个频率对应的计数器变量cnt应达到的最大值的计算过程，cnt从0开始，流水灯频率自行选定。
+
+#answer(
+    [   下面以5Hz的灯频率进行计算。
+        
+        $f_"clk" = 100"MHz"=10^8 "Hz"$， $f_"led"=5"Hz"$,
+        
+        可知$T_"clk" = 10^(-8) "s"$, $T_"led"=0.2"s"$,
+        
+        `cnt`从零开始，每经过$T_"clk"$便+1,共需时钟周期$n = T_"led" / T_"clk" = 2 times 10 ^7$
+
+        计数器`cnt`最大值为$n-1 = 20000000-1 = 19,999,999$
+        ]
+)
